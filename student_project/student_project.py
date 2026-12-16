@@ -16,9 +16,27 @@ import pandas as pd
 import numpy as np
 from collections import Counter
 
+
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import GradientBoostingClassifier
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import MinMaxScaler
+
 # -------------------------
 # Section A: Data Loading
 # -------------------------
+
+
+
+PATHS = [
+    "student-mat-mini.csv",
+    "datasets/student-mat-mini.csv",
+    "datasets/student-mat.csv",
+    "student-mat.csv"
+]
+
+
+
 def load_data(path=None):
     """
     Load the student dataset.
@@ -38,11 +56,18 @@ def load_data(path=None):
     """
     # Helpful explicit error rather than returning None
     # Students should implement the loading logic described above.
-    raise NotImplementedError(
-        "load_data() is not implemented. Please load 'student-mat-mini.csv' (repo root) "
-        "or 'datasets/student-mat-mini.csv' and return a pandas DataFrame. "
-        "See scripts/generate_mini_dataset.py for generating the mini CSV."
-    )
+    
+    if path is not None:
+        return pd.read_csv(path)
+
+    for file in PATHS:
+        if os.path.isfile(file):
+            return pd.read_csv(file)
+
+    print("Dataset not found")
+
+
+    
 
 
 # -------------------------
@@ -55,7 +80,13 @@ def summary_stats():
 
     TODO: implement using load_data().
     """
-    raise NotImplementedError("summary_stats() not implemented. Compute mean_G3 and median_absences.")
+    
+    df = load_data()
+
+    mean_grade = df["G3"].mean()
+    med_absence = df["absences"].median()
+
+    return {"mean_G3": mean_grade, "median_absences": med_absence}
 
 
 def compute_correlations():
@@ -64,7 +95,25 @@ def compute_correlations():
 
     TODO: implement using load_data().
     """
-    raise NotImplementedError("compute_correlations() not implemented. Return df.corr(numeric_only=True).")
+
+    df = load_data()
+    return df.corr(numeric_only=True)
+
+
+def encode_data(df):
+
+    df = pd.get_dummies(df, dtype=float)
+    df = df.fillna(df.median())
+    df = df.fillna(0)
+    return df
+
+
+
+def scale_data(df):
+    scaler = MinMaxScaler()
+    normalized_dt = scaler.fit_transform(df)
+    return pd.DataFrame(normalized_dt, columns=df.columns)
+    
 
 
 def preprocess_data(df):
@@ -81,7 +130,26 @@ def preprocess_data(df):
 
     NOTE: Tests assert target is exactly (G3 < 10) and will fail if you change it.
     """
-    raise NotImplementedError("preprocess_data(df) not implemented. See docstring for expected contract.")
+    
+
+
+    risk = []
+    
+    for grade in df["G3"]:
+        if grade < 10:
+            risk.append(1)
+        else:
+            risk.append(0)
+
+    cols = ["G1", "G2", "G3", "at_risk"]
+
+    feat = df.drop(columns=cols)
+    feat = encode_data(feat)
+    feat = scale_data(feat)
+    feat["at_risk"] = risk
+
+    return feat
+
 
 
 # -------------------------
@@ -100,16 +168,22 @@ def train_gb_pipeline(X_train=None, y_train=None):
     try:
         from sklearn.pipeline import Pipeline
         from sklearn.ensemble import GradientBoostingClassifier
+        from sklearn.compose import ColumnTransformer
+        from sklearn.preprocessing import MinMaxScaler
+
     except Exception:
         raise NotImplementedError("sklearn not available in the environment; install dependencies.")
 
     # Intentionally bare-bones pipeline (not fitted) so students must build preprocessor + fit
-    model = Pipeline([("classifier", GradientBoostingClassifier())])
     # The correct implementation should construct and include a named "preprocessor"
     # and call model.fit(X_train, y_train) before returning.
-    raise NotImplementedError(
-        "train_gb_pipeline() not implemented. Build a pipeline with a 'preprocessor' step and fit it."
-    )
+    
+    scaler = MinMaxScaler()
+    preprocessor = ColumnTransformer([("scale", scaler, slice(None))])
+    classifier = GradientBoostingClassifier(max_depth=1, random_state=42)
+    model = Pipeline([("preprocessor", preprocessor),("classifier", classifier)])
+    model.fit(X_train, y_train)
+    return model
 
 
 # -------------------------
@@ -126,11 +200,106 @@ class DecisionTree:
 
     def fit(self, X, y):
         """Student: implement recursive split building and store in self.tree"""
-        raise NotImplementedError("DecisionTree.fit not implemented (student task)")
 
+        X = np.asarray(X)
+        y = np.asarray(y)
+        self.tree = self.build_tree(X, y, 0)
+        return self
+
+    
     def predict(self, X):
         """Student: implement prediction traversal using self.tree"""
-        raise NotImplementedError("DecisionTree.predict not implemented (student task)")
+        
+        X = np.asarray(X)
+        pred = []
+        for row in X:
+            node = self.tree
+            while node not in (0, 1):
+                feat, t, l_tree, r_tree = node
+                node = l_tree if row[feat] <= t else r_tree
+            pred.append(node)
+        return pred
+
+
+
+    
+
+    def gini(self, y):
+        prob_1 = y.mean()
+        prob_0 = 1 - prob_1
+        s = (prob_0 ** 2 + prob_1 ** 2)
+        impurity = 1 - s
+        return impurity
+
+
+
+    def build_tree(self, X, y, depth):
+
+        mean = y.mean()
+        if mean >= 0.5:
+            i = 1
+        else:
+            i = 0
+
+        if depth == self.max_depth:
+            return i
+
+        split = self.find_best_split(X, y)
+        if split is None:
+            return i
+
+        feat, threshold, l, r = split
+        l_tree = self.build_tree(X[l], y[l], depth + 1)
+        r_tree = self.build_tree(X[r], y[r], depth + 1)
+        return (feat, threshold, l_tree, r_tree)
+
+
+
+
+    
+    def find_improvement(self, y, l, r):
+
+        parent_impurity = self.gini(y)
+
+        l_weight = l.mean()
+        r_weight = r.mean()
+
+        l_impurity = self.gini(y[l])
+        r_impurity = self.gini(y[r])
+
+        weighted_impurity = (l_weight * l_impurity) + (r_weight * r_impurity)
+        improvement = parent_impurity - weighted_impurity
+
+        return improvement
+
+
+    def find_best_split(self, X, y):
+
+        maxx = 0
+        split = None
+
+        for feat in range(X.shape[1]):
+
+            col = X[:, feat]
+            uniqs = np.unique(col)
+            thresholds = uniqs[:-1]
+
+            for threshold in thresholds:
+
+                l = col <= threshold
+                r = col > threshold
+
+                improvement = self.find_improvement(y, l, r)
+
+                if improvement > maxx:
+
+                    maxx = improvement
+                    split = (feat, threshold, l, r)
+
+        return split
+
+
+
 
 
 class RandomForest:
@@ -149,8 +318,60 @@ class RandomForest:
 
     def fit(self, X, y):
         """Student: implement bagging + DecisionTree training"""
-        raise NotImplementedError("RandomForest.fit not implemented (student task)")
+        
+        X = np.asarray(X)
+        y = np.asarray(y)
+
+        self.trees = []
+        self.features = []
+        self.generator = np.random.default_rng(self.random_state)
+
+        for i in range(self.n_estimators):
+
+            feat, labels, cols = self.sample_data(X, y)
+            tree = DecisionTree(self.max_depth)
+            tree.fit(feat, labels)
+            self.trees.append(tree)
+            self.features.append(cols)
+
+
+    def sample_data(self, X, y):
+
+        s = self.sample_size or len(y)
+        n = X.shape[1]
+        c = int(np.sqrt(n))
+        rows = self.generator.choice(len(y), s)
+        cols = self.generator.choice(n, c, replace=False)
+        feat = X[rows][:, cols]
+        labels = y[rows]
+        return feat, labels, cols
+
+
+
+        
+
+
 
     def predict(self, X):
         """Student: implement majority-vote across self.trees"""
-        raise NotImplementedError("RandomForest.predict not implemented (student task)")
+
+
+        X = np.asarray(X)
+        pred = []
+
+        for i in range(len(self.trees)):
+            tree = self.trees[i]
+            cols = self.features[i]
+            feat = X[:, cols]
+            prediction = tree.predict(feat)
+            pred.append(prediction)
+
+        avg = np.mean(pred, axis=0)
+        res = []
+        for i in avg:
+            if i >= 0.5:
+                res.append(1)
+            else:
+                res.append(0)
+
+        return res
